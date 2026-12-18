@@ -117,13 +117,13 @@ const store = {
   del(k) { try { localStorage.removeItem(k); } catch (e) {} }
 };
 
-function addFile(file, path) {
-  const name = (path || file.name).replace(/^\/+/, '').replace(/\//g, '_');
-  const key = [name, file.size, file.lastModified].join('|');
+function addFile(file, dirs = [], group = '') {
+  const name = [...dirs, file.name].join('/');
+  const key = [name, file.size, file.lastModified].concat(group || []).join('|');
   if (items.some(i => i.key === key)) return;
   const li = document.createElement('li');
   li.innerHTML = '<div class="row"><span class="name"></span><button type="button" class="pause" hidden>一時停止</button><button type="button" class="del">取消</button></div><progress max="1" value="0"></progress><div class="st"></div>';
-  const it = { file, name, key, li, state: 'wait', sent: 0, offset: 0, url: null, xhr: null, wake: null, marks: [] };
+  const it = { file, dirs, group, name, key, li, state: 'wait', sent: 0, offset: 0, url: null, xhr: null, wake: null, marks: [] };
   const q = s => li.querySelector(s);
   q('.name').textContent = name;
   q('progress').setAttribute('aria-label', name);
@@ -229,7 +229,8 @@ async function upload(it) {
     try {
       alive();
       if (!it.url) {
-        const r = await call('startUpload', { token: INFO.token, name: it.name, size, type: it.file.type, submitter: $('who').value.trim(), mail: $('mail').value.trim(), origin: location.origin });
+        const r = await call('startUpload', { token: INFO.token, batch: BATCH, name: it.file.name, dirs: it.dirs, group: it.group, size, type: it.file.type, submitter: $('who').value.trim(), mail: $('mail').value.trim(), origin: location.origin });
+        if (r.done) { it.notified = r.notified; return; } // 前回までに届いている
         it.url = r.url; it.offset = 0; check = false;
         store.set(saved, r.url);
         alive();
@@ -318,19 +319,28 @@ async function wakeLock(on) {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeLock(items.some(i => i.busy)); });
 
-/* ドロップされたフォルダの中身をたどる */
-async function walk(entry) {
-  if (entry.isFile) {
-    const f = await new Promise((ok, ng) => entry.file(ok, ng));
-    if (!/^(\.DS_Store|Thumbs\.db)$/i.test(f.name)) addFile(f, entry.fullPath);
-    return;
-  }
-  const rd = entry.createReader();
-  for (;;) {
-    const batch = await new Promise((ok, ng) => rd.readEntries(ok, ng));
-    if (!batch.length) return;
-    for (const e of batch) await walk(e);
-  }
+/* ドロップされたフォルダの中身をたどり、[ファイル, 上のフォルダ名の配列] を集める */
+async function walk(entry, found) {
+  try {
+    if (entry.isFile) {
+      const f = await new Promise((ok, ng) => entry.file(ok, ng));
+      if (!/^(\.DS_Store|Thumbs\.db)$/i.test(f.name)) found.push([f, entry.fullPath.split('/').filter(Boolean).slice(0, -1)]);
+      return;
+    }
+    const rd = entry.createReader();
+    for (;;) {
+      const batch = await new Promise((ok, ng) => rd.readEntries(ok, ng));
+      if (!batch.length) return;
+      for (const e of batch) await walk(e, found);
+    }
+  } catch (err) { found.failed = (found.failed || 0) + 1; }
+}
+
+/* 中身から番号を作る。同じ名前の別フォルダは別の番号、同じフォルダの選び直しは同じ番号になる */
+async function groupOf(found) {
+  const text = found.map(([f, dirs]) => JSON.stringify([dirs, f.name, f.size, f.lastModified])).sort().join('\n');
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  return [...hash.slice(0, 16)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
 $('title').textContent = INFO.title || 'ファイル提出';
@@ -350,10 +360,17 @@ if (INFO.closed) {
     e.preventDefault(); d.classList.remove('over');
     const list = [...e.dataTransfer.items].filter(i => i.kind === 'file').map(i => i.webkitGetAsEntry ? i.webkitGetAsEntry() : null);
     const files = [...e.dataTransfer.files];
-    try {
-      if (list.length && list.every(Boolean)) for (const x of list) await walk(x);
-      else files.forEach(f => addFile(f));
-    } catch (err) { $('msg').textContent = '読み込めないファイルがありました。'; }
+    if (!list.length || !list.every(Boolean)) return files.forEach(f => addFile(f));
+    $('msg').textContent = '';
+    let failed = 0;
+    for (const x of list) {
+      const found = [];
+      await walk(x, found);
+      failed += found.failed || 0;
+      const group = x.isDirectory ? await groupOf(found) : '';
+      found.forEach(([f, dirs]) => addFile(f, dirs, group));
+    }
+    if (failed) $('msg').textContent = '読み込めないファイルまたはフォルダが ' + failed + ' 件ありました。';
   });
   $('go').onclick = () => {
     if (!$('who').value.trim()) { $('msg').textContent = '提出者名を入力してください。'; $('who').focus(); return; }
