@@ -1,7 +1,8 @@
 <!DOCTYPE html>
 <html lang="ja"><head><base target="_top"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>ファイル提出</title>
 <style>
-:root{--ink:#1d2733;--sub:#5a6776;--line:#cfd6dd;--bg:#f3f5f7;--card:#fff;--acc:#145a8d;--ok:#1f7a46;--err:#b3261e}
+/* 配色: 無彩色を土台にし、キーカラーの青は「操作できる・進行中」だけ、緑と赤は「完了・エラー」だけに使う */
+:root{color-scheme:light;--ink:#1a1a1a;--sub:#595959;--line:#d9d9d9;--edge:#767676;--face:#f5f5f5;--bg:#fff;--key:#0056b8;--key-dark:#003f88;--ok:#0f7a52;--err:#c62828}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 "Noto Sans JP","Hiragino Sans",system-ui,sans-serif}
@@ -10,23 +11,33 @@ h1{font-size:24px;line-height:1.4;margin:0 0 4px;overflow-wrap:anywhere}
 .sub,small{color:var(--sub);font-size:14px}
 #note{white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0}
 label{display:block;font-weight:600;margin:20px 0}
-#who,#mail{display:block;width:100%;margin-top:4px;padding:10px 12px;font:inherit;border:1px solid #8c98a4;border-radius:6px;background:var(--card)}
-#drop{border:2px dashed #8c98a4;border-radius:8px;background:var(--card);padding:36px 16px;text-align:center}
-#drop.over{border-color:var(--acc);background:#e8f1f8}
+label small{font-weight:400}
+#who,#mail{display:block;width:100%;margin-top:4px;padding:10px 12px;font:inherit;font-weight:400;color:var(--ink);border:1px solid var(--edge);border-radius:4px;background:var(--bg)}
+#drop{border:1px dashed var(--edge);border-radius:4px;background:var(--face);padding:36px 16px;text-align:center}
+#drop.over{border:2px solid var(--key);padding:35px 15px;background:var(--bg)}
 #drop p{margin:0 0 12px}
-button{font:inherit;font-size:14px;font-weight:600;padding:6px 14px;border:1px solid #8c98a4;border-radius:6px;background:var(--card);color:var(--ink);cursor:pointer}
-button.main{font-size:16px;padding:10px 28px;background:var(--acc);border-color:var(--acc);color:#fff}
-button:disabled{opacity:.45;cursor:default}
-:focus-visible{outline:3px solid #7fb2d9;outline-offset:2px}
+button{font:inherit;font-size:14px;font-weight:600;padding:6px 14px;border:1px solid var(--edge);border-radius:4px;background:var(--bg);color:var(--ink);cursor:pointer}
+button:hover:not(:disabled){border-color:var(--ink);background:var(--face)}
+button.main{font-size:16px;padding:10px 28px;background:var(--key);border-color:var(--key);color:#fff}
+button.main:hover:not(:disabled){background:var(--key-dark);border-color:var(--key-dark)}
+button:disabled,button.main:disabled{background:#e6e6e6;border-color:#e6e6e6;color:#666;cursor:default}
+:focus-visible{outline:3px solid #ffd43d;outline-offset:0;box-shadow:0 0 0 5px #000}
 ul{list-style:none;margin:20px 0;padding:0}
-li{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:8px}
+li{border-bottom:1px solid var(--line);padding:12px 0}
+li:first-child{border-top:1px solid var(--line)}
 .row{display:flex;gap:8px;align-items:center}
 .name{flex:1;min-width:0;overflow-wrap:anywhere;font-weight:600;line-height:1.4}
-progress{display:block;width:100%;height:8px;margin:8px 0 4px;accent-color:var(--acc)}
+progress{display:block;width:100%;height:6px;margin:8px 0 4px;border:0;appearance:none;-webkit-appearance:none;background:var(--line);color:var(--key)}
+progress::-webkit-progress-bar{background:var(--line)}
+progress::-webkit-progress-value{background:var(--key)}
+progress::-moz-progress-bar{background:var(--key)}
+.done progress{color:var(--ok)}
+.done progress::-webkit-progress-value{background:var(--ok)}
+.done progress::-moz-progress-bar{background:var(--ok)}
 .st{font-size:14px;color:var(--sub);font-variant-numeric:tabular-nums}
 .done .st{color:var(--ok)}.error .st,#msg{color:var(--err)}
 #total{margin:16px 0}
-#fin{border-left:4px solid var(--ok);background:var(--card);padding:12px 16px}
+#fin{color:var(--ok);font-weight:600}
 </style></head><body><main>
 <h1 id="title"></h1>
 <div class="sub" id="deadline"></div>
