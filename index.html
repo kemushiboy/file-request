@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="ja"><head><base target="_top"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>ファイル提出</title>
+<style>
+:root{--ink:#1d2733;--sub:#5a6776;--line:#cfd6dd;--bg:#f3f5f7;--card:#fff;--acc:#145a8d;--ok:#1f7a46;--err:#b3261e}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 "Noto Sans JP","Hiragino Sans",system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:32px 16px 64px}
+h1{font-size:24px;line-height:1.4;margin:0 0 4px;overflow-wrap:anywhere}
+.sub,small{color:var(--sub);font-size:14px}
+#note{white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0}
+label{display:block;font-weight:600;margin:20px 0}
+#who,#mail{display:block;width:100%;margin-top:4px;padding:10px 12px;font:inherit;border:1px solid #8c98a4;border-radius:6px;background:var(--card)}
+#drop{border:2px dashed #8c98a4;border-radius:8px;background:var(--card);padding:36px 16px;text-align:center}
+#drop.over{border-color:var(--acc);background:#e8f1f8}
+#drop p{margin:0 0 12px}
+button{font:inherit;font-size:14px;font-weight:600;padding:6px 14px;border:1px solid #8c98a4;border-radius:6px;background:var(--card);color:var(--ink);cursor:pointer}
+button.main{font-size:16px;padding:10px 28px;background:var(--acc);border-color:var(--acc);color:#fff}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid #7fb2d9;outline-offset:2px}
+ul{list-style:none;margin:20px 0;padding:0}
+li{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:8px}
+.row{display:flex;gap:8px;align-items:center}
+.name{flex:1;min-width:0;overflow-wrap:anywhere;font-weight:600;line-height:1.4}
+progress{display:block;width:100%;height:8px;margin:8px 0 4px;accent-color:var(--acc)}
+.st{font-size:14px;color:var(--sub);font-variant-numeric:tabular-nums}
+.done .st{color:var(--ok)}.error .st,#msg{color:var(--err)}
+#total{margin:16px 0}
+#fin{border-left:4px solid var(--ok);background:var(--card);padding:12px 16px}
+</style></head><body><main>
+<h1 id="title"></h1>
+<div class="sub" id="deadline"></div>
+<div id="note"></div>
+<section id="app" hidden>
+  <label>提出者名<input type="text" id="who" maxlength="60" autocomplete="name"></label>
+  <label>メールアドレス <small>受け取ったファイルの一覧をお送りします</small><input type="email" id="mail" maxlength="100" autocomplete="email"></label>
+  <div id="drop">
+    <p>ここにファイルやフォルダをドラッグ＆ドロップ</p>
+    <button type="button" id="pick">ファイルを選択</button>
+    <input type="file" id="file" multiple hidden>
+    <p class="sub" id="limit" style="margin:12px 0 0"></p>
+  </div>
+  <ul id="list"></ul>
+  <div id="total" class="st" role="status"></div>
+  <p id="msg" role="alert"></p>
+  <button type="button" class="main" id="go" disabled>提出する</button>
+  <p class="sub" id="mailed" role="status"></p>
+  <p id="fin" hidden>すべてのファイルの提出が完了しました。このページを閉じて構いません。</p>
+  <p class="sub">送信中はこのページを開いたまま、パソコンがスリープしないようにしてください。通信が切れた場合は、回復後に続きから自動で再開します。ページを閉じた場合も、同じブラウザで同じ提出者名・メールアドレス・ファイルを選び直すと、続きから再開できることがあります。</p>
+</section>
+</main>
+<script type="module">
+/* Apps Script を Cookie なしで呼ぶ。複数の Google アカウントにログインしていても影響を受けない */
+const API = 'https://script.google.com/macros/s/AKfycbxjCYnxELATwxaK7-jKSb-HqSUTwhVrDDPVSOTxXkpTjapfHp4Wcx4DsSA5gPnQ99ugWA/exec';
+const post = (fn, arg) => fetch(API, { method: 'POST', credentials: 'omit', body: JSON.stringify({ fn, arg }) }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+const google = { script: { get run() {
+  let ok, ng;
+  const p = new Proxy({}, { get: (_, k) => k === 'withSuccessHandler' ? h => (ok = h, p) : k === 'withFailureHandler' ? h => (ng = h, p) : arg => { post(k, arg).then(ok, ng); } });
+  return p;
+} } };
+async function load() {
+  document.getElementById('title').textContent = '読み込んでいます…';
+  for (let i = 0; i < 4; i++) {
+    try { const r = await post('info', { token: location.hash.slice(1) }); if (!r.retry) return r; } catch (e) {}
+    await new Promise(ok => setTimeout(ok, 1000 * 2 ** i));
+  }
+  return { closed: '読み込めませんでした。通信状態を確認し、ページを再読み込みしてください。' };
+}
+addEventListener('hashchange', () => location.reload());
+const INFO = await load();
+document.title = INFO.title || 'ファイル提出';
+const $ = id => document.getElementById(id);
+const CHUNK = 32 * 1024 * 1024;   // 256KB の倍数であること
+const PARALLEL = 2;
+const STALL_MS = 120000;          // 進捗がこの時間なければ切断とみなす
+const SESSION_MS = 6 * 864e5;     // Drive のセッションは1週間で失効する
+const items = [];
+const BATCH = crypto.randomUUID(); // この画面での提出をまとめる番号
+let started = false, lock = null, notifying = false;
+
+class Retry extends Error {}
+class Stop extends Error {}
+
+const fmt = n => n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.ceil(n / 1e3) + ' KB';
+const fmtTime = s => s >= 3600 ? Math.floor(s / 3600) + '時間' + Math.floor(s % 3600 / 60) + '分' : s >= 60 ? Math.floor(s / 60) + '分' : Math.ceil(s) + '秒';
+
+/* サーバー関数の呼び出し。切断時は応答が返らないことがあるので時間で打ち切る */
+function call(fn, arg) {
+  return new Promise((ok, ng) => {
+    const t = setTimeout(() => ng(new Retry('timeout')), 60000);
+    google.script.run
+      .withSuccessHandler(r => { clearTimeout(t); ok(r); })
+      .withFailureHandler(() => { clearTimeout(t); ng(new Retry('server')); })[fn](arg);
+  }).then(r => {
+    if (r.error) throw new Error(r.error);
+    if (r.retry) throw new Retry('busy');
+    return r;
+  });
+}
+
+/* 中断したセッションの記憶（使えないブラウザでは何もしない） */
+const store = {
+  get(k) { try { const v = JSON.parse(localStorage.getItem(k)); return v && Date.now() - v.t < SESSION_MS ? v.url : null; } catch (e) { return null; } },
+  set(k, url) { try { localStorage.setItem(k, JSON.stringify({ url, t: Date.now() })); } catch (e) {} },
+  del(k) { try { localStorage.removeItem(k); } catch (e) {} }
+};
+
+function addFile(file, path) {
+  const name = (path || file.name).replace(/^\/+/, '').replace(/\//g, '_');
+  const key = [name, file.size, file.lastModified].join('|');
+  if (items.some(i => i.key === key)) return;
+  const li = document.createElement('li');
+  li.innerHTML = '<div class="row"><span class="name"></span><button type="button" class="pause" hidden>一時停止</button><button type="button" class="del">取消</button></div><progress max="1" value="0"></progress><div class="st"></div>';
+  const it = { file, name, key, li, state: 'wait', sent: 0, offset: 0, url: null, xhr: null, wake: null, marks: [] };
+  const q = s => li.querySelector(s);
+  q('.name').textContent = name;
+  q('progress').setAttribute('aria-label', name);
+  q('.pause').onclick = () => {
+    if (it.state === 'paused' || it.state === 'error') { it.state = 'wait'; pump(); }
+    else { it.state = 'paused'; interrupt(it); }
+    draw(it);
+  };
+  q('.del').onclick = () => { it.state = 'removed'; interrupt(it); items.splice(items.indexOf(it), 1); li.remove(); pump(); };
+  if (INFO.maxBytes && file.size > INFO.maxBytes) { it.state = 'reject'; it.msg = '1ファイルの上限（' + fmt(INFO.maxBytes) + '）を超えています'; }
+  items.push(it);
+  $('list').append(li);
+  draw(it);
+  if (started) pump();
+}
+
+function interrupt(it) { if (it.xhr) it.xhr.abort(); if (it.wake) it.wake(); }
+
+function speed(it) {
+  const m = it.marks, a = m[0], b = m[m.length - 1];
+  return m.length > 1 && b.t > a.t ? Math.max(0, (b.n - a.n) / (b.t - a.t) * 1000) : 0;
+}
+function progress(it, n) {
+  it.sent = n;
+  const t = Date.now();
+  it.marks.push({ t, n });
+  while (it.marks.length > 2 && t - it.marks[0].t > 10000) it.marks.shift();
+  if (!it.drawn || t - it.drawn > 200) { it.drawn = t; draw(it); }
+}
+
+function draw(it) {
+  const size = it.file.size, pct = size ? it.sent / size : (it.state === 'done' ? 1 : 0);
+  const part = fmt(it.sent) + ' / ' + fmt(size) + '（' + Math.floor(pct * 100) + '%）';
+  const v = it.state === 'run' ? speed(it) : 0;
+  it.li.className = it.state === 'reject' ? 'error' : it.state;
+  it.li.querySelector('progress').value = pct;
+  it.li.querySelector('.st').textContent = {
+    wait: fmt(size) + (it.sent ? '・再開待ち' : started ? '・待機中' : ''),
+    run: part + (v ? '・' + fmt(v) + '/秒・残り約' + fmtTime((size - it.sent) / v) : ''),
+    offline: part + '・通信が切れました。自動で再開します…',
+    paused: part + '・一時停止中',
+    done: fmt(size) + '・提出完了',
+    error: it.msg, reject: it.msg
+  }[it.state] || '';
+  const p = it.li.querySelector('.pause');
+  p.hidden = !started || it.state === 'done' || it.state === 'reject';
+  p.textContent = it.state === 'paused' ? '再開' : it.state === 'error' ? '再試行' : '一時停止';
+  it.li.querySelector('.del').hidden = it.state === 'done';
+  summary();
+}
+
+function summary() {
+  const ok = items.filter(i => i.state !== 'reject');
+  const all = ok.reduce((s, i) => s + i.file.size, 0), sent = ok.reduce((s, i) => s + i.sent, 0);
+  const done = ok.filter(i => i.state === 'done').length;
+  $('total').textContent = ok.length ? (started ? '全体: ' + done + ' / ' + ok.length + ' 件完了・' + fmt(sent) + ' / ' + fmt(all) : ok.length + ' 件・合計 ' + fmt(all)) : '';
+  $('go').disabled = !ok.length;
+  $('go').hidden = started;
+  $('fin').hidden = !(started && ok.length && done === ok.length && !notifying);
+}
+
+function pump() {
+  if (!started) return summary();
+  for (const it of items) {
+    if (items.filter(i => i.busy).length >= PARALLEL) break;
+    if (it.state !== 'wait' || it.busy) continue;
+    it.busy = true;
+    upload(it).then(() => { it.state = 'done'; it.sent = it.file.size; }, e => {
+      if (!(e instanceof Stop)) { it.state = 'error'; it.msg = e.message; }
+    }).then(() => { it.busy = false; draw(it); pump(); });
+  }
+  wakeLock(items.some(i => i.busy));
+  notify();
+  summary();
+}
+
+/* 送信がすべて落ち着いたら、届いたファイルの一覧をメールで送ってもらう */
+async function notify() {
+  const fresh = items.filter(i => i.state === 'done' && !i.notified);
+  if (notifying || !fresh.length || items.some(i => i.busy || i.state === 'wait' || i.state === 'paused')) return;
+  notifying = true;
+  $('mailed').textContent = '確認メールを送信しています…';
+  let sent = false;
+  for (let i = 0; i < 3; i++) {
+    try { sent = (await call('notifyResult', { batch: BATCH })).sent; break; } catch (e) { await new Promise(ok => setTimeout(ok, 2000 * (i + 1))); }
+  }
+  fresh.forEach(i => { i.notified = true; });
+  notifying = false;
+  $('mailed').textContent = sent ? '確認メールを ' + $('mail').value.trim() + ' に送信しました。' : '確認メールを送信できませんでした。「提出完了」と表示されたファイルは届いています。';
+  pump();
+}
+
+async function upload(it) {
+  const size = it.file.size;
+  const saved = 'frq|' + INFO.token + '|' + $('who').value.trim() + '|' + $('mail').value.trim() + '|' + it.key;
+  const alive = () => { if (it.state === 'paused' || it.state === 'removed' || it.state === 'wait') throw new Stop(); };
+  const ref = () => ({ token: INFO.token, batch: BATCH, url: it.url, size });
+  it.state = 'run'; it.marks = []; draw(it);
+  let check = false, fails = 0, restarts = 0;
+  if (it.url || (it.url = store.get(saved))) check = true;
+
+  for (;;) {
+    try {
+      alive();
+      if (!it.url) {
+        const r = await call('startUpload', { token: INFO.token, name: it.name, size, type: it.file.type, submitter: $('who').value.trim(), mail: $('mail').value.trim(), origin: location.origin });
+        it.url = r.url; it.offset = 0; check = false;
+        store.set(saved, r.url);
+        alive();
+      }
+      let res;
+      if (check) {
+        // 応答を受け取れなかったときは、Drive に届いたバイト数を確認して続きから送る
+        const before = it.offset;
+        res = await call('queryUpload', ref());
+        alive();
+        check = false;
+        if (res.offset > before) fails = 0;
+      } else {
+        res = await put(it);
+        if (res.offset > it.offset) fails = 0;
+      }
+      if (res.expired) {
+        if (++restarts > 3) throw new Error('送信を続けられませんでした。再試行してください。');
+        it.url = null; it.offset = 0; store.del(saved); progress(it, 0);
+        continue;
+      }
+      if (res.done) {
+        const f = await call('finishUpload', ref());
+        if (f.expired) throw new Error('提出を確認できませんでした。再試行してください。');
+        if (f.done) { store.del(saved); return; }
+        res = f;
+      }
+      it.offset = res.offset;
+      it.state = 'run';
+      progress(it, it.offset);
+    } catch (e) {
+      if (!(e instanceof Retry)) {
+        if (!(e instanceof Stop)) { it.url = null; store.del(saved); }
+        throw e;
+      }
+      alive();
+      check = !!it.url;
+      // 1回目はすぐ確認し、2回目以降は間隔を延ばす（最長30秒）
+      if (fails++) {
+        it.state = 'offline'; it.marks = []; draw(it);
+        await sleep(it, Math.min(30000, 1000 * 2 ** (fails - 1)));
+      }
+    }
+  }
+}
+
+/* 待機。回線が回復したら、または一時停止・取消されたら、すぐ抜ける */
+function sleep(it, ms) {
+  return new Promise(ok => {
+    const end = () => { clearTimeout(t); removeEventListener('online', end); it.wake = null; ok(); };
+    const t = setTimeout(end, ms);
+    addEventListener('online', end);
+    it.wake = end;
+  });
+}
+
+function put(it) {
+  const size = it.file.size, from = it.offset, to = Math.min(from + CHUNK, size);
+  return new Promise((ok, ng) => {
+    const x = it.xhr = new XMLHttpRequest();
+    let t;
+    const watch = () => { clearTimeout(t); t = setTimeout(() => x.abort(), STALL_MS); };
+    x.open('PUT', it.url);
+    if (size) x.setRequestHeader('Content-Range', 'bytes ' + from + '-' + (to - 1) + '/' + size);
+    x.upload.onprogress = e => { watch(); if (it.state === 'run' || it.state === 'offline') { it.state = 'run'; progress(it, from + e.loaded); } };
+    x.onloadend = () => {
+      clearTimeout(t); it.xhr = null;
+      if (x.status === 200 || x.status === 201) return ok({ done: true });
+      if (x.status === 308) {
+        const m = (x.getResponseHeader('Range') || '').match(/-(\d+)$/);
+        return m ? ok({ offset: Number(m[1]) + 1 }) : ng(new Retry('range'));
+      }
+      if (x.status === 404 || x.status === 410) return ok({ expired: true });
+      ng(new Retry('status ' + x.status)); // 0（切断・CORS）、5xx、その他はサーバー側で状態を確認する
+    };
+    watch();
+    x.send(it.file.slice(from, to));
+  });
+}
+
+async function wakeLock(on) {
+  try {
+    if (on && !lock) { lock = await navigator.wakeLock.request('screen'); lock.onrelease = () => { lock = null; }; }
+    if (!on && lock) lock.release();
+  } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeLock(items.some(i => i.busy)); });
+
+/* ドロップされたフォルダの中身をたどる */
+async function walk(entry) {
+  if (entry.isFile) {
+    const f = await new Promise((ok, ng) => entry.file(ok, ng));
+    if (!/^(\.DS_Store|Thumbs\.db)$/i.test(f.name)) addFile(f, entry.fullPath);
+    return;
+  }
+  const rd = entry.createReader();
+  for (;;) {
+    const batch = await new Promise((ok, ng) => rd.readEntries(ok, ng));
+    if (!batch.length) return;
+    for (const e of batch) await walk(e);
+  }
+}
+
+$('title').textContent = INFO.title || 'ファイル提出';
+if (INFO.closed) {
+  $('note').textContent = INFO.closed;
+} else {
+  $('app').hidden = false;
+  $('note').textContent = INFO.note;
+  $('deadline').textContent = INFO.deadline ? '締切: ' + INFO.deadline : '';
+  $('limit').textContent = INFO.maxBytes ? '1ファイル ' + fmt(INFO.maxBytes) + ' まで' : '';
+  $('pick').onclick = () => $('file').click();
+  $('file').onchange = e => { for (const f of e.target.files) addFile(f); e.target.value = ''; };
+  const d = $('drop');
+  addEventListener('dragover', e => { e.preventDefault(); d.classList.add('over'); });
+  addEventListener('dragleave', e => { if (!e.relatedTarget) d.classList.remove('over'); });
+  addEventListener('drop', async e => {
+    e.preventDefault(); d.classList.remove('over');
+    const list = [...e.dataTransfer.items].filter(i => i.kind === 'file').map(i => i.webkitGetAsEntry ? i.webkitGetAsEntry() : null);
+    const files = [...e.dataTransfer.files];
+    try {
+      if (list.length && list.every(Boolean)) for (const x of list) await walk(x);
+      else files.forEach(f => addFile(f));
+    } catch (err) { $('msg').textContent = '読み込めないファイルがありました。'; }
+  });
+  $('go').onclick = () => {
+    if (!$('who').value.trim()) { $('msg').textContent = '提出者名を入力してください。'; $('who').focus(); return; }
+    if (!$('mail').value.trim() || !$('mail').checkValidity()) { $('msg').textContent = 'メールアドレスを正しく入力してください。'; $('mail').focus(); return; }
+    $('msg').textContent = ''; $('who').disabled = $('mail').disabled = true; started = true;
+    items.forEach(draw); pump();
+  };
+  addEventListener('beforeunload', e => { if (notifying || items.some(i => i.busy)) { e.preventDefault(); e.returnValue = ''; } });
+}
+</script></body></html>
